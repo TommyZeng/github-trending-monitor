@@ -1,5 +1,6 @@
 import json
 import os
+from unittest.mock import Mock
 import numpy as np
 from ghtrend import collect, store
 from ghtrend.config import Config
@@ -170,10 +171,56 @@ def test_build_embedder_requires_key_when_remote():
 
 
 def test_run_skips_push_when_notifier_none(tmp_path):
-    # 每日任务只采集不推送(改为每周周报)
+    # 显式关闭通知时仍应入库
     cfg = Config(data_dir=str(tmp_path))
     fetcher, enricher = _mini_fetch_enrich()
-    collect.run(cfg, None, None, _DummyEmbedder(), today="2026-10-30",
+    collect.run(cfg, "https://hook", None, _DummyEmbedder(), today="2026-10-30",
                 fetcher=fetcher, enricher=enricher, notifier=None)
     projects, _ = store.load(str(tmp_path))
     assert len(projects) == 1                       # 采集照常入库
+
+
+def test_main_sends_daily_top_10_only_to_daily_webhook(tmp_path, monkeypatch):
+    cfg = Config(data_dir=str(tmp_path))
+    _, enrich = _mini_fetch_enrich()
+    run = collect.run
+    post = Mock()
+
+    def fetch(since, language):
+        assert since == "daily"
+        return [{"full_name": f"org/r{i}", "stars_today": i} for i in range(1, 13)]
+
+    def offline_run(*args, **kwargs):
+        return run(*args, **kwargs, fetcher=fetch, enricher=enrich)
+
+    monkeypatch.setattr(collect, "load_config", lambda: cfg)
+    monkeypatch.setattr(collect, "build_embedder", lambda *_: _DummyEmbedder())
+    monkeypatch.setattr(collect, "run", offline_run)
+    monkeypatch.setattr("ghtrend.discord_notifier.requests.post", post)
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://weekly.invalid")
+    monkeypatch.setenv("DISCORD_DAILY_WEBHOOK_URL", "https://daily.invalid")
+    collect.main()
+    post.assert_called_once()
+    assert post.call_args.args[0] == "https://daily.invalid"
+    embeds = post.call_args.kwargs["json"]["embeds"]
+    assert [p["title"] for p in embeds] == [f"org/r{i}" for i in range(12, 2, -1)]
+    assert len(store.load(cfg.data_dir)[0]) == 12
+
+    monkeypatch.delenv("DISCORD_DAILY_WEBHOOK_URL")
+    collect.main()
+    post.assert_called_once()
+
+
+def test_daily_webhook_failure_preserves_collection(tmp_path, capsys):
+    cfg = Config(data_dir=str(tmp_path))
+    fetch, enrich = _mini_fetch_enrich()
+
+    def fail(url, top, title):
+        raise TimeoutError(url)
+
+    collect.run(cfg, "https://daily.invalid/secret", None, _DummyEmbedder(),
+                fetcher=fetch, enricher=enrich, notifier=fail)
+    assert len(store.load(cfg.data_dir)[0]) == 1
+    out = capsys.readouterr().out
+    assert "日报推送失败" in out
+    assert "daily.invalid" not in out

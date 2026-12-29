@@ -53,6 +53,10 @@ def get_webhook_url() -> str:
     return url
 
 
+def get_daily_webhook_url() -> str | None:
+    return os.environ.get("DISCORD_DAILY_WEBHOOK_URL", "").strip() or None
+
+
 def get_github_token() -> str | None:
     return os.environ.get("GITHUB_TOKEN")
 

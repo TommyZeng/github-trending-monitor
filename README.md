@@ -5,9 +5,10 @@
 
 ## 一次性准备
 1. 把本项目推到一个 GitHub 仓库。
-2. Discord 频道 → 编辑频道 → 整合 → Webhook → 新建 → 复制 URL。
+2. 在 Discord 的日报和周报频道分别新建 Webhook,复制各自的 URL。
 3. 仓库 Settings → Secrets and variables → Actions 新增:
-   - `DISCORD_WEBHOOK_URL`(上一步的 URL)
+   - `DISCORD_WEBHOOK_URL`(周报频道)
+   - `DISCORD_DAILY_WEBHOOK_URL`(日报频道,留空时只采集,不会发到周报频道)
    - (内置 `GITHUB_TOKEN` 已自动提供,无需手动加)
 4. 本机:
    ```bash
@@ -15,8 +16,9 @@
    .venv/bin/pip install -r requirements.txt
    ```
 
-## 每日推送
-由 `.github/workflows/daily.yml` 定时(默认北京时间 09:00)自动运行。
+## Discord 推送
+- 日报 `daily.yml` 每天北京时间 09:00 采集 GitHub Trending 日榜,按当日新增 Star 降序推送前 10 个项目。推送失败仍会提交采集数据。
+- 周报 `weekly.yml` 每周一北京时间 09:00 汇总上周热门项目,并存档到 `reports/`。
 也可在 Actions 页手动 `Run workflow` 触发。
 
 ## 本机搜索

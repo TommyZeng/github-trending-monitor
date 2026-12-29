@@ -1,7 +1,7 @@
 from datetime import timezone, datetime
 
 from . import store
-from .config import (Config, load_config, get_github_token,
+from .config import (Config, load_config, get_daily_webhook_url, get_github_token,
                      get_llm_api_key, get_translate_api_key, get_embedding_api_key)
 from .embedder import Embedder, RemoteEmbedder, build_text
 from .trending_fetcher import fetch_trending
@@ -10,7 +10,7 @@ from .discord_notifier import send
 from .translator import llm_translate_batch
 
 
-def run(config: Config, webhook_url: str, github_token, embedder, today=None,
+def run(config: Config, webhook_url: str | None, github_token, embedder, today=None,
         fetcher=fetch_trending, enricher=enrich, notifier=send,
         translate_batch=None) -> None:
     today = today or datetime.now(timezone.utc).date().isoformat()
@@ -51,13 +51,18 @@ def run(config: Config, webhook_url: str, github_token, embedder, today=None,
     store.save(config.data_dir, projects, embeddings)
     print(f"已写入 {len(enriched)} 个项目,库总量 {len(projects)}。")
 
-    if notifier is None:        # 每日只采集;推送改由每周周报(weekly_report)负责
+    if notifier is None or not webhook_url:
         return
     # 按「今日新增 star」降序推送(无该数据的回退用总 star)
     top = sorted(enriched, key=lambda p: (p.get("stars_today") or 0, p.get("stars", 0)),
                  reverse=True)[:config.daily_top_n]
-    notifier(webhook_url, top, f"🔥 GitHub Trending {today}")
-    print("Discord 推送完成。")
+    try:
+        notifier(webhook_url, top, f"🔥 GitHub Trending {today}")
+    except Exception as exc:
+        # 日报失败不能阻断 Actions 提交数据,异常原文可能包含 Webhook 密钥。
+        print(f"::warning::Discord 日报推送失败({type(exc).__name__}),请检查 DISCORD_DAILY_WEBHOOK_URL")
+        return
+    print("Discord 日报推送完成。")
 
 
 def build_translate_batch(cfg: Config, api_key, llm_batch=llm_translate_batch):
@@ -91,7 +96,10 @@ def main() -> None:
     translate_batch = build_translate_batch(cfg, key)
     if translate_batch:
         print(f"描述翻译使用 LLM: {cfg.translate_model or cfg.llm_model}")
-    run(cfg, None, get_github_token(), embedder, notifier=None,
+    webhook_url = get_daily_webhook_url()
+    if not webhook_url:
+        print("未配置 DISCORD_DAILY_WEBHOOK_URL,跳过日报推送。")
+    run(cfg, webhook_url, get_github_token(), embedder,
         translate_batch=translate_batch)
 
 
